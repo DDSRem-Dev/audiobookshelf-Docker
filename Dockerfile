@@ -2,19 +2,18 @@
 ARG NUSQLITE3_DIR="/usr/local/lib/nusqlite3"
 ARG NUSQLITE3_PATH="${NUSQLITE3_DIR}/libnusqlite3.so"
 
-FROM node:24-alpine AS prepare
+FROM --platform=$BUILDPLATFORM node:24-alpine AS prepare
 ARG AUDIOBOOKSHELF_VERSION
 RUN set -ex && apk add git jq curl
 RUN set -ex && \
     git clone -b ${AUDIOBOOKSHELF_VERSION} https://github.com/advplyr/audiobookshelf.git /prepare
 
-FROM node:24-alpine AS build-client
-WORKDIR /client
-COPY --from=prepare /prepare/client /client
-RUN set -ex && npm ci && npm cache clean --force
-RUN set -ex && npm run generate
+FROM --platform=$BUILDPLATFORM node:24-alpine AS fetch-client
+WORKDIR /fetch
+COPY --from=prepare /prepare/package.json /fetch/package.json
+COPY --from=prepare /prepare/scripts/fetch-client-react-runtime.js /fetch/scripts/fetch-client-react-runtime.js
+RUN set -ex && node scripts/fetch-client-react-runtime.js --out /out/client-react
 
-# Compile on the builder CPU to avoid QEMU SIGILL from tsc on arm64.
 FROM --platform=$BUILDPLATFORM node:24-alpine AS compile-server
 
 WORKDIR /server
@@ -75,7 +74,8 @@ RUN set -ex && \
 
 WORKDIR /app
 
-COPY --from=build-client /client/dist /app/client/dist
+COPY --from=fetch-client /out/client-react /app/client-react
+RUN chmod -R a+rwX /app/client-react/.next
 COPY --from=build-server /server /app
 COPY --from=build-server ${NUSQLITE3_PATH} ${NUSQLITE3_PATH}
 
@@ -83,6 +83,7 @@ ENV PORT=80 \
     CONFIG_PATH="/config" \
     METADATA_PATH="/metadata" \
     SOURCE="docker" \
+    REACT_CLIENT_PATH="/app/client-react" \
     NUSQLITE3_DIR=${NUSQLITE3_DIR} \
     NUSQLITE3_PATH=${NUSQLITE3_PATH} \
     NODE_ENV=production
